@@ -560,7 +560,7 @@ int kick_api_get_followed(volatile int *cancel, KickStreamList *out) {
                         } else {
                             st->is_live = 1;
                             snprintf(st->session_title, sizeof st->session_title, "%s",
-                                     title_str ? title_str : kick_tr("Transmisión en vivo", "Live stream", "Transmissão ao vivo"));
+                                     title_str ? title_str : vt_str(S_K_LIVE_STREAM_DEF));
                         }
                         if (slug_str) snprintf(st->channel_slug, sizeof st->channel_slug, "%s", slug_str);
                         if (user_name_str) snprintf(st->username, sizeof st->username, "%s", user_name_str);
@@ -574,7 +574,7 @@ int kick_api_get_followed(volatile int *cancel, KickStreamList *out) {
                         memset(st, 0, sizeof *st);
                         st->is_live = 0;
                         snprintf(st->session_title, sizeof st->session_title, "%s",
-                                 title_str ? title_str : kick_tr("Canal fuera de línea", "Channel offline", "Canal offline"));
+                                 title_str ? title_str : vt_str(S_K_CHAN_OFFLINE_DEF));
                         if (slug_str) snprintf(st->channel_slug, sizeof st->channel_slug, "%s", slug_str);
                         if (user_name_str) snprintf(st->username, sizeof st->username, "%s", user_name_str);
                         else if (slug_str) snprintf(st->username, sizeof st->username, "%s", slug_str);

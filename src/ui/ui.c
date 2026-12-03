@@ -41,23 +41,45 @@ typedef enum {
 } VtFontSlot;
 static const int g_font_px[VT_FONT_COUNT] = { 14, 18, 21, 36 };
 static vita2d_font *g_fonts[VT_FONT_COUNT];
-/* Second family for emoji, loaded on demand — see emoji_font() below. */
-static vita2d_font *g_emoji[VT_FONT_COUNT];
-static char g_emoji_failed[VT_FONT_COUNT];
+
+typedef enum {
+    SRC_MAIN = 0,
+    SRC_EMOJI,
+    SRC_ARABIC,
+    SRC_DEVA,
+    SRC_BENGALI,
+    SRC_CJK,
+    SRC_COUNT
+} VtFontSrc;
+
+static const char *const g_extra_paths[SRC_COUNT] = {
+    [SRC_MAIN]    = "app0:font.ttf",
+    [SRC_EMOJI]   = "app0:emoji.ttf",
+    [SRC_ARABIC]  = "app0:font_arabic.ttf",
+    [SRC_DEVA]    = "app0:font_deva.ttf",
+    [SRC_BENGALI] = "app0:font_bengali.ttf",
+    [SRC_CJK]     = "app0:font_cjk.ttc",
+};
+
+/* Extra families (emoji, Arabic/Urdu, Devanagari, Bengali, CJK), loaded on demand. */
+static vita2d_font *g_extra_fonts[SRC_COUNT][VT_FONT_COUNT];
+static char g_extra_failed[SRC_COUNT][VT_FONT_COUNT];
 
 /* FreeType faces used only to ask which code points a font can draw;
  * vita2d keeps its own faces for the actual rendering. See glyph_source(). */
 static FT_Library g_ft;
-static FT_Face g_face_main, g_face_emoji;
+static FT_Face g_faces[SRC_COUNT];
 
 static void open_coverage_faces(void) {
     if (FT_Init_FreeType(&g_ft) != 0) { g_ft = NULL; return; }
-    if (FT_New_Face(g_ft, "app0:font.ttf", 0, &g_face_main) != 0)
-        g_face_main = NULL;
-    if (FT_New_Face(g_ft, "app0:emoji.ttf", 0, &g_face_emoji) != 0)
-        g_face_emoji = NULL;
-    vt_log("ui: coverage faces main=%d emoji=%d", g_face_main != NULL,
-           g_face_emoji != NULL);
+    for (int s = 0; s < SRC_COUNT; s++) {
+        if (FT_New_Face(g_ft, g_extra_paths[s], 0, &g_faces[s]) != 0)
+            g_faces[s] = NULL;
+    }
+    vt_log("ui: coverage faces main=%d emoji=%d ar=%d deva=%d bn=%d cjk=%d",
+           g_faces[SRC_MAIN] != NULL, g_faces[SRC_EMOJI] != NULL,
+           g_faces[SRC_ARABIC] != NULL, g_faces[SRC_DEVA] != NULL,
+           g_faces[SRC_BENGALI] != NULL, g_faces[SRC_CJK] != NULL);
 }
 
 /* Kept only as a fallback: if the bundled TTF cannot be loaded the app still
@@ -191,14 +213,17 @@ void vt_ui_term(void) {
     for (int i = 0; i < VT_FONT_COUNT; i++) {
         if (g_fonts[i]) vita2d_free_font(g_fonts[i]);
         g_fonts[i] = NULL;
-        if (g_emoji[i]) vita2d_free_font(g_emoji[i]);
-        g_emoji[i] = NULL;
+        for (int src = 1; src < SRC_COUNT; src++) {
+            if (g_extra_fonts[src][i]) vita2d_free_font(g_extra_fonts[src][i]);
+            g_extra_fonts[src][i] = NULL;
+        }
     }
     if (g_pgf) vita2d_free_pgf(g_pgf);
     g_pgf = NULL;
-    if (g_face_main) FT_Done_Face(g_face_main);
-    if (g_face_emoji) FT_Done_Face(g_face_emoji);
-    g_face_main = g_face_emoji = NULL;
+    for (int src = 0; src < SRC_COUNT; src++) {
+        if (g_faces[src]) FT_Done_Face(g_faces[src]);
+        g_faces[src] = NULL;
+    }
     if (g_ft) FT_Done_FreeType(g_ft);
     g_ft = NULL;
 }
@@ -215,15 +240,16 @@ void vt_ui_term(void) {
  *
  * Loaded lazily per size — the file is ~2 MB and each instance keeps its own
  * face, so sizes that never meet an emoji never pay for one. */
-static vita2d_font *emoji_font(VtFontSlot s) {
-    if (!g_emoji[s] && !g_emoji_failed[s]) {
-        g_emoji[s] = vita2d_load_font_file("app0:emoji.ttf");
-        if (!g_emoji[s]) {
-            g_emoji_failed[s] = 1;
-            vt_log("ui: emoji.ttf could NOT be loaded");
+static vita2d_font *extra_font(VtFontSrc src, VtFontSlot s) {
+    if (src <= SRC_MAIN || src >= SRC_COUNT) return g_fonts[s];
+    if (!g_extra_fonts[src][s] && !g_extra_failed[src][s]) {
+        g_extra_fonts[src][s] = vita2d_load_font_file(g_extra_paths[src]);
+        if (!g_extra_fonts[src][s]) {
+            g_extra_failed[src][s] = 1;
+            vt_log("ui: %s could NOT be loaded", g_extra_paths[src]);
         }
     }
-    return g_emoji[s];
+    return g_extra_fonts[src][s];
 }
 
 /* Decodes one UTF-8 sequence. Returns its byte length (1 for an invalid
@@ -265,28 +291,63 @@ static int in_emoji_block(unsigned int cp) {
 #define EMOJI_ASTRAL_HI 0x1faffu
 #define EMOJI_PUA_BASE 0xe000u
 
+static int face_has(VtFontSrc src, unsigned int cp) {
+    return g_faces[src] && FT_Get_Char_Index(g_faces[src], cp) != 0;
+}
+
+static int is_arabic_cp(unsigned int cp) {
+    return (cp >= 0x0600 && cp <= 0x06ff) ||
+           (cp >= 0x0750 && cp <= 0x077f) ||
+           (cp >= 0xfb50 && cp <= 0xfdff) ||
+           (cp >= 0xfe70 && cp <= 0xfeff);
+}
+
+static int is_cjk_cp(unsigned int cp) {
+    return (cp >= 0x2e80 && cp <= 0x9fff) ||
+           (cp >= 0xac00 && cp <= 0xd7af) ||
+           (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0xff00 && cp <= 0xffef);
+}
+
 static int glyph_source(unsigned int cp) {
     if (cp == 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) return -1;
-    if (cp < 0x80) return 0; /* ASCII: never worth a lookup */
-    int have_main = g_face_main && FT_Get_Char_Index(g_face_main, cp);
-    int have_emoji = g_face_emoji && FT_Get_Char_Index(g_face_emoji, cp);
-    int src;
-    if (in_emoji_block(cp))
-        src = have_emoji ? 1 : have_main ? 0 : -1;
-    else
-        src = have_main ? 0 : have_emoji ? 1 : -1;
+    if (cp < 0x80) return SRC_MAIN; /* ASCII: never worth a lookup */
+
+    int src = -1;
+    if (in_emoji_block(cp)) {
+        if (face_has(SRC_EMOJI, cp)) src = SRC_EMOJI;
+        else if (face_has(SRC_MAIN, cp)) src = SRC_MAIN;
+    } else if (is_arabic_cp(cp)) {
+        if (face_has(SRC_ARABIC, cp)) src = SRC_ARABIC;
+        else if (face_has(SRC_MAIN, cp)) src = SRC_MAIN;
+    } else if (cp >= 0x0900 && cp <= 0x097f) {
+        if (face_has(SRC_DEVA, cp)) src = SRC_DEVA;
+    } else if (cp >= 0x0980 && cp <= 0x09ff) {
+        if (face_has(SRC_BENGALI, cp)) src = SRC_BENGALI;
+    } else if (is_cjk_cp(cp)) {
+        if (face_has(SRC_CJK, cp)) src = SRC_CJK;
+        else if (face_has(SRC_MAIN, cp)) src = SRC_MAIN;
+    }
+
+    if (src < 0) {
+        static const VtFontSrc order[] = {
+            SRC_MAIN, SRC_CJK, SRC_ARABIC, SRC_DEVA, SRC_BENGALI, SRC_EMOJI
+        };
+        for (int i = 0; i < (int)(sizeof order / sizeof *order); i++) {
+            if (face_has(order[i], cp)) { src = order[i]; break; }
+        }
+    }
+
     /* Without coverage faces, fall back to a plain range guess. */
-    if (!g_face_main && !g_face_emoji) src = cp >= 0x1f000 ? 1 : 0;
+    if (!g_faces[SRC_MAIN] && !g_faces[SRC_EMOJI]) {
+        src = cp >= 0x1f000 ? SRC_EMOJI : SRC_MAIN;
+    }
     /* vita2d's UTF-8 reader stops at three bytes: an astral code point it
      * is handed comes out as four .notdef boxes. Only the emoji block has a
-     * PUA remap (text_runs), so every other astral code point — the 471
-     * mathematical letters and the like DejaVu covers, emoji tag characters
-     * — is dropped instead, which is also the right rendering for a
-     * monochrome subdivision-flag fallback. */
-    if (cp > 0xffff && !(src == 1 && cp >= EMOJI_ASTRAL_LO && cp <= EMOJI_ASTRAL_HI))
+     * PUA remap (text_runs), so every other astral code point is dropped. */
+    if (cp > 0xffff && !(src == SRC_EMOJI && cp >= EMOJI_ASTRAL_LO && cp <= EMOJI_ASTRAL_HI))
         src = -1;
-    /* A code point neither font can draw is worth one line — it is the only
-     * way a missing glyph shows up other than a box on screen. */
+    /* A code point no font can draw is logged once for diagnostics. */
     if (src < 0) {
         static unsigned int seen[24];
         static int seen_n;
@@ -294,7 +355,7 @@ static int glyph_source(unsigned int cp) {
             if (seen[i] == cp) return src;
         if (seen_n < (int)(sizeof seen / sizeof *seen)) {
             seen[seen_n++] = cp;
-            vt_log("ui: no glyph for U+%04X in either font", cp);
+            vt_log("ui: no glyph for U+%04X in any bundled font", cp);
         }
     }
     return src;
@@ -355,10 +416,201 @@ static unsigned int drawable_cp(unsigned int cp, int *src) {
     return cp;
 }
 
+/* Lightweight Arabic/Urdu contextual shaper + RTL run reverser.
+ * vita2d renders BMP code points left-to-right without HarfBuzz/FriBidi, so
+ * logical Arabic/Urdu text is mapped to Arabic Presentation Forms A/B and
+ * contiguous RTL runs are reversed before drawing. */
+typedef struct {
+    unsigned int cp;
+    unsigned int iso, fin, ini, med; /* 0 = form not available (non-joining on left) */
+} ArShape;
+
+static const ArShape g_ar_shapes[] = {
+    { 0x0621, 0xFE80, 0x0000, 0x0000, 0x0000 }, /* ء */
+    { 0x0622, 0xFE81, 0xFE82, 0x0000, 0x0000 }, /* آ */
+    { 0x0623, 0xFE83, 0xFE84, 0x0000, 0x0000 }, /* أ */
+    { 0x0624, 0xFE85, 0xFE86, 0x0000, 0x0000 }, /* ؤ */
+    { 0x0625, 0xFE87, 0xFE88, 0x0000, 0x0000 }, /* إ */
+    { 0x0626, 0xFE89, 0xFE8A, 0xFE8B, 0xFE8C }, /* ئ */
+    { 0x0627, 0xFE8D, 0xFE8E, 0x0000, 0x0000 }, /* ا */
+    { 0x0628, 0xFE8F, 0xFE90, 0xFE91, 0xFE92 }, /* ب */
+    { 0x0629, 0xFE93, 0xFE94, 0x0000, 0x0000 }, /* ة */
+    { 0x062A, 0xFE95, 0xFE96, 0xFE97, 0xFE98 }, /* ت */
+    { 0x062B, 0xFE99, 0xFE9A, 0xFE9B, 0xFE9C }, /* ث */
+    { 0x062C, 0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0 }, /* ج */
+    { 0x062D, 0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4 }, /* ح */
+    { 0x062E, 0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8 }, /* خ */
+    { 0x062F, 0xFEA9, 0xFEAA, 0x0000, 0x0000 }, /* د */
+    { 0x0630, 0xFEAB, 0xFEAC, 0x0000, 0x0000 }, /* ذ */
+    { 0x0631, 0xFEAD, 0xFEAE, 0x0000, 0x0000 }, /* ر */
+    { 0x0632, 0xFEAF, 0xFEB0, 0x0000, 0x0000 }, /* ز */
+    { 0x0633, 0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4 }, /* س */
+    { 0x0634, 0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8 }, /* ش */
+    { 0x0635, 0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC }, /* ص */
+    { 0x0636, 0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0 }, /* ض */
+    { 0x0637, 0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4 }, /* ط */
+    { 0x0638, 0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8 }, /* ظ */
+    { 0x0639, 0xFEC9, 0xFECA, 0xFECB, 0xFECC }, /* ع */
+    { 0x063A, 0xFECD, 0xFECE, 0xFECF, 0xFED0 }, /* غ */
+    { 0x0641, 0xFED1, 0xFED2, 0xFED3, 0xFED4 }, /* ف */
+    { 0x0642, 0xFED5, 0xFED6, 0xFED7, 0xFED8 }, /* ق */
+    { 0x0643, 0xFED9, 0xFEDA, 0xFEDB, 0xFEDC }, /* ك */
+    { 0x0644, 0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0 }, /* ل */
+    { 0x0645, 0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4 }, /* م */
+    { 0x0646, 0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8 }, /* ن */
+    { 0x0647, 0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC }, /* ه */
+    { 0x0648, 0xFEED, 0xFEEE, 0x0000, 0x0000 }, /* و */
+    { 0x0649, 0xFEEF, 0xFEF0, 0x0000, 0x0000 }, /* ى */
+    { 0x064A, 0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4 }, /* ي */
+    /* Urdu / Persian extended letters */
+    { 0x0679, 0xFB66, 0xFB67, 0xFB68, 0xFB69 }, /* ٹ */
+    { 0x067E, 0xFB56, 0xFB57, 0xFB58, 0xFB59 }, /* پ */
+    { 0x0686, 0xFB7A, 0xFB7B, 0xFB7C, 0xFB7D }, /* چ */
+    { 0x0688, 0xFB88, 0xFB89, 0x0000, 0x0000 }, /* ڈ */
+    { 0x0691, 0xFB8C, 0xFB8D, 0x0000, 0x0000 }, /* ڑ */
+    { 0x0698, 0xFB8A, 0xFB8B, 0x0000, 0x0000 }, /* ژ */
+    { 0x06A9, 0xFB8E, 0xFB8F, 0xFB90, 0xFB91 }, /* ک */
+    { 0x06AF, 0xFB92, 0xFB93, 0xFB94, 0xFB95 }, /* گ */
+    { 0x06BA, 0xFB9E, 0xFB9F, 0x0000, 0x0000 }, /* ں */
+    { 0x06BE, 0xFBAA, 0xFBAB, 0xFBAC, 0xFBAD }, /* ھ */
+    { 0x06C1, 0xFBA6, 0xFBA7, 0xFBA8, 0xFBA9 }, /* ہ */
+    { 0x06CC, 0xFBFC, 0xFBFD, 0xFBFE, 0xFBFF }, /* ی */
+    { 0x06D2, 0xFBAE, 0xFBAF, 0x0000, 0x0000 }, /* ے */
+};
+
+static const ArShape *ar_find(unsigned int cp) {
+    for (int i = 0; i < (int)(sizeof g_ar_shapes / sizeof *g_ar_shapes); i++)
+        if (g_ar_shapes[i].cp == cp) return &g_ar_shapes[i];
+    return NULL;
+}
+
+static int ar_is_transparent(unsigned int cp) {
+    return (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 ||
+           (cp >= 0x06D6 && cp <= 0x06ED);
+}
+
+static int ar_joins_left(unsigned int cp) {
+    const ArShape *s = ar_find(cp);
+    return s && s->ini != 0;
+}
+
+static int ar_joins_right(unsigned int cp) {
+    const ArShape *s = ar_find(cp);
+    return s && s->fin != 0;
+}
+
+static int has_arabic_utf8(const char *text) {
+    for (const unsigned char *p = (const unsigned char *)text; *p; ) {
+        unsigned int cp = 0;
+        int len = utf8_next(p, &cp);
+        if (cp >= 0x0600 && cp <= 0x06FF) return 1;
+        p += len;
+    }
+    return 0;
+}
+
+static void shape_arabic_utf8(const char *src_utf8, char *dst_utf8, size_t dst_cap) {
+    unsigned int raw[512];
+    int rn = 0;
+    const unsigned char *p = (const unsigned char *)src_utf8;
+    while (*p && rn < 511) {
+        unsigned int cp = 0;
+        int len = utf8_next(p, &cp);
+        raw[rn++] = cp;
+        p += len;
+    }
+
+    unsigned int out[512];
+    unsigned char is_rtl[512];
+    int on = 0;
+
+    for (int i = 0; i < rn; i++) {
+        unsigned int cp = raw[i];
+        if (ar_is_transparent(cp)) continue;
+
+        /* Prev non-transparent char */
+        int pi = i - 1;
+        while (pi >= 0 && ar_is_transparent(raw[pi])) pi--;
+        int prev_join = (pi >= 0) && ar_joins_left(raw[pi]);
+
+        /* Next non-transparent char */
+        int ni = i + 1;
+        while (ni < rn && ar_is_transparent(raw[ni])) ni++;
+
+        /* Lam + Alef ligatures */
+        if (cp == 0x0644 && ni < rn) {
+            unsigned int ncp = raw[ni];
+            unsigned int lig_iso = 0, lig_fin = 0;
+            if (ncp == 0x0622) { lig_iso = 0xFEF5; lig_fin = 0xFEF6; }
+            else if (ncp == 0x0623) { lig_iso = 0xFEF7; lig_fin = 0xFEF8; }
+            else if (ncp == 0x0625) { lig_iso = 0xFEF9; lig_fin = 0xFEFA; }
+            else if (ncp == 0x0627) { lig_iso = 0xFEFB; lig_fin = 0xFEFC; }
+            if (lig_iso) {
+                out[on] = prev_join ? lig_fin : lig_iso;
+                is_rtl[on] = 1;
+                on++;
+                i = ni;
+                continue;
+            }
+        }
+
+        const ArShape *s = ar_find(cp);
+        if (s) {
+            int next_join = (ni < rn) && ar_joins_right(raw[ni]);
+            unsigned int shaped = s->iso;
+            if (prev_join && next_join && s->med) shaped = s->med;
+            else if (prev_join && s->fin) shaped = s->fin;
+            else if (next_join && s->ini) shaped = s->ini;
+            out[on] = shaped;
+            is_rtl[on] = 1;
+            on++;
+        } else {
+            out[on] = cp;
+            is_rtl[on] = (cp >= 0x0600 && cp <= 0x06FF) ? 1 : 0;
+            on++;
+        }
+    }
+
+    /* Reverse contiguous RTL runs (including spaces/punctuation bounded by RTL) */
+    for (int i = 0; i < on; ) {
+        if (!is_rtl[i]) { i++; continue; }
+        int start = i;
+        int end = i;
+        while (end + 1 < on) {
+            if (is_rtl[end + 1]) {
+                end++;
+            } else if (out[end + 1] == ' ' || out[end + 1] == ':' ||
+                       out[end + 1] == '-' || out[end + 1] == '/') {
+                int k = end + 2;
+                while (k < on && (out[k] == ' ' || out[k] == ':' || out[k] == '-')) k++;
+                if (k < on && is_rtl[k]) end = k;
+                else break;
+            } else {
+                break;
+            }
+        }
+        for (int l = start, r = end; l < r; l++, r--) {
+            unsigned int tmp = out[l]; out[l] = out[r]; out[r] = tmp;
+        }
+        i = end + 1;
+    }
+
+    size_t pos = 0;
+    for (int i = 0; i < on && pos + 5 < dst_cap; i++) {
+        pos += (size_t)utf8_encode(dst_utf8 + pos, out[i]);
+    }
+    dst_utf8[pos] = '\0';
+}
+
 /* Single path behind both drawing and measuring, so a centred string can
  * never be measured with different metrics than it is drawn with. */
 static int text_runs(int x, int y, unsigned int color, VtFontSlot s,
                      const char *text, int draw) {
+    char shaped_buf[1024];
+    if (has_arabic_utf8(text)) {
+        shape_arabic_utf8(text, shaped_buf, sizeof shaped_buf);
+        text = shaped_buf;
+    }
     int px = g_font_px[s];
     int baseline = y + FONT_BASELINE(px);
     int cursor = x;
@@ -380,7 +632,7 @@ static int text_runs(int x, int y, unsigned int color, VtFontSlot s,
             if (next_src < 0) { p += next_len; continue; } /* drop, keep run */
             if (next_src != src) break;
             unsigned int draw_cp = next_cp;
-            if (src == 1 && next_cp >= EMOJI_ASTRAL_LO &&
+            if (src == SRC_EMOJI && next_cp >= EMOJI_ASTRAL_LO &&
                 next_cp <= EMOJI_ASTRAL_HI)
                 draw_cp = EMOJI_PUA_BASE + (next_cp - EMOJI_ASTRAL_LO);
             n += (size_t)utf8_encode(run + n, draw_cp);
@@ -388,9 +640,8 @@ static int text_runs(int x, int y, unsigned int color, VtFontSlot s,
         }
         run[n] = '\0';
         if (!n) continue;
-        vita2d_font *f = src == 1 ? emoji_font(s) : g_fonts[s];
-        if (!f) f = g_fonts[s]; /* no emoji font: the box is still better
-                                 * than silently losing the character */
+        vita2d_font *f = (src == SRC_MAIN) ? g_fonts[s] : extra_font((VtFontSrc)src, s);
+        if (!f) f = g_fonts[s];
         if (draw) vita2d_font_draw_text(f, cursor, baseline, color, px, run);
         cursor += vita2d_font_text_width(f, px, run);
     }

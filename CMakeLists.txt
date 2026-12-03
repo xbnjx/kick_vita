@@ -102,6 +102,16 @@ add_executable(${PROJECT_NAME}
   src/ui/strings_de.c
   src/ui/strings_it.c
   src/ui/strings_fr.c
+  src/ui/strings_ar.c
+  src/ui/strings_bn.c
+  src/ui/strings_hi.c
+  src/ui/strings_id.c
+  src/ui/strings_ja.c
+  src/ui/strings_ko.c
+  src/ui/strings_ru.c
+  src/ui/strings_ur.c
+  src/ui/strings_zh_cn.c
+  src/ui/strings_zh_tw.c
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -157,6 +167,10 @@ vita_create_vpk(Kick.vpk ${VITA_TITLEID} ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_N
   FILE assets/EMOJI-LICENSE.txt licenses/EMOJI-LICENSE.txt
   FILE assets/font.ttf font.ttf
   FILE assets/emoji.ttf emoji.ttf
+  FILE assets/font_arabic.ttf font_arabic.ttf
+  FILE assets/font_deva.ttf font_deva.ttf
+  FILE assets/font_bengali.ttf font_bengali.ttf
+  FILE assets/font_cjk.ttc font_cjk.ttc
   FILE assets/kick.png kick.png
   FILE assets/btn_cross.png btn_cross.png
   FILE assets/btn_circle.png btn_circle.png

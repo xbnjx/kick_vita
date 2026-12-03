@@ -13,7 +13,7 @@
 #define THUMB_H 85
 
 static void format_viewers(uint32_t viewers, char *out, size_t cap) {
-    const char *vword = kick_is_en() ? "viewers" : "espectadores";
+    const char *vword = vt_str(S_K_VIEWERS_WORD);
     if (viewers >= 1000000) {
         snprintf(out, cap, "%.1fM %s", (double)viewers / 1000000.0, vword);
     } else if (viewers >= 1000) {
@@ -21,7 +21,7 @@ static void format_viewers(uint32_t viewers, char *out, size_t cap) {
     } else if (viewers > 0) {
         snprintf(out, cap, "%u %s", viewers, vword);
     } else {
-        snprintf(out, cap, "%s", kick_tr("En vivo", "Live", "Ao vivo"));
+        snprintf(out, cap, "%s", vt_str(S_K_LIVE_BADGE));
     }
 }
 
@@ -129,7 +129,7 @@ void draw_category_row(const KickCategory *cat, int y, int selected) {
 void draw_empty_home(int list_top_y, int logged_in) {
     int y = list_top_y + 80;
     vt_ui_text(VT_SCREEN_W / 2 - 130, y, VT_COLOR_TEXT, 1.1f,
-               kick_is_en() ? "No live streams found" : "No se encontraron streams");
+               vt_str(S_K_NO_STREAMS));
     vt_ui_text(VT_SCREEN_W / 2 - 160, y + 35, VT_COLOR_MUTED, 0.85f,
-               kick_is_en() ? "Tap the screen to search or explore channels" : "Toca la pantalla para buscar o explorar canales");
+               vt_str(S_K_TAP_TO_SEARCH));
 }
